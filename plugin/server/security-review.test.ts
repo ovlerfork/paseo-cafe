@@ -8,14 +8,23 @@ const candidate = {
   refName: "candidate",
 }
 
-function reviewer(lastMessage: string, archiveError: string | null = null) {
+function reviewer(
+  lastMessage: string | null,
+  archiveError: string | null = null,
+  settled: { status: string; lastMessage: string | null; error?: string } = {
+    status: "idle",
+    lastMessage: null,
+  }
+) {
   const archive = vi.fn(async () => ({
     archivedAt: archiveError ? null : "2026-11-18T00:00:00.000Z",
     error: archiveError,
   }))
-  const createAgent = vi.fn(async (_request: unknown) => ({
-    waitForFinish: async () => ({ status: "idle", lastMessage }),
-  }))
+  const refetch = vi.fn(async () => ({ entries: [] }))
+  const waitForFinish = vi.fn()
+    .mockResolvedValueOnce({ status: "idle", lastMessage })
+    .mockResolvedValue(settled)
+  const createAgent = vi.fn(async (_request: unknown) => ({ waitForFinish, timeline: { refetch } }))
   const paseo = {
     workspaces: {
       create: async () => ({
@@ -26,7 +35,7 @@ function reviewer(lastMessage: string, archiveError: string | null = null) {
       }),
     },
   } as unknown as PluginHandlerContext["paseo"]
-  return { archive, createAgent, paseo }
+  return { archive, createAgent, paseo, refetch, waitForFinish }
 }
 
 describe("plugin security review", () => {
@@ -49,6 +58,31 @@ describe("plugin security review", () => {
       },
     })
     expect((createAgent.mock.calls[0][0] as { config: object }).config).not.toHaveProperty("modeId")
+  })
+
+  it("uses the settled daemon verdict after archiving and hydrating", async () => {
+    const { paseo } = reviewer(null, null, {
+      status: "idle", lastMessage: '{"approved":true,"reason":"Reviewed."}',
+    })
+    await expect(reviewPluginCandidate(paseo, candidate)).resolves.toEqual({ approved: true, reason: "Reviewed." })
+
+  })
+
+  it.each([
+    { status: "idle", lastMessage: null },
+    { status: "idle", lastMessage: '{"approved":true,"reason":"Reviewed."}', error: "failed" },
+    { status: "running", lastMessage: '{"approved":true,"reason":"Reviewed."}' },
+  ])("denies an incomplete settled result", async (settled) => {
+    const { paseo } = reviewer(null, null, settled)
+    await expect(reviewPluginCandidate(paseo, candidate)).resolves.toMatchObject({ approved: false })
+  })
+
+  it("does not hydrate when archival fails", async () => {
+    const { paseo } = reviewer(null, "Archive failed", {
+      status: "idle",
+      lastMessage: '{"approved":true,"reason":"Reviewed."}',
+    })
+    await expect(reviewPluginCandidate(paseo, candidate)).resolves.toMatchObject({ approved: false })
   })
 
   it("denies an invalid verdict and still archives the workspace", async () => {

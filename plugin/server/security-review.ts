@@ -29,6 +29,12 @@ export async function reviewPluginCandidate(
   }
 
   let workspace: Awaited<ReturnType<typeof paseo.workspaces.create>> | undefined
+  let agent:
+    | Awaited<ReturnType<Awaited<ReturnType<typeof paseo.workspaces.create>>["agents"]["create"]>>
+    | undefined
+  let needsSettledResult = false
+  let message: string | null = null
+  let archivedSuccessfully = false
   let verdict = {
     approved: false,
     reason: "Security review did not complete with a valid verdict.",
@@ -43,7 +49,7 @@ export async function reviewPluginCandidate(
         baseBranch: options.refName,
       },
     })
-    const agent = await workspace.agents.create({
+    agent = await workspace.agents.create({
       title: "Plugin security reviewer",
       config: {
         provider: options.provider,
@@ -67,9 +73,9 @@ export async function reviewPluginCandidate(
       },
     })
     const result = await agent.waitForFinish(5 * 60_000)
-    if (result.status === "idle" && !result.error && result.lastMessage) {
-      const parsed = verdictSchema.safeParse(JSON.parse(result.lastMessage))
-      if (parsed.success) verdict = parsed.data
+    if (result.status === "idle" && !result.error) {
+      message = result.lastMessage
+      needsSettledResult = !message
     }
   } catch {
     // A failed launch, wait, or parse cannot authorize installation.
@@ -82,6 +88,8 @@ export async function reviewPluginCandidate(
             approved: false,
             reason: "The security review workspace could not be archived.",
           }
+        } else {
+          archivedSuccessfully = true
         }
       } catch {
         verdict = {
@@ -89,6 +97,23 @@ export async function reviewPluginCandidate(
           reason: "The security review workspace could not be archived.",
         }
       }
+    }
+  }
+  if (archivedSuccessfully) {
+    try {
+      if (needsSettledResult && agent) {
+        await agent.timeline.refetch({ direction: "tail", limit: 1 })
+        const settled = await agent.waitForFinish(5 * 60_000)
+        if (settled.status === "idle" && !settled.error) {
+          message = settled.lastMessage
+        }
+      }
+      if (message) {
+        const parsed = verdictSchema.safeParse(JSON.parse(message))
+        if (parsed.success) verdict = parsed.data
+      }
+    } catch {
+      // An unreadable verdict cannot authorize installation.
     }
   }
   return verdict
