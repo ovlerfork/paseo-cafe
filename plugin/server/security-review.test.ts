@@ -13,24 +13,25 @@ function reviewer(lastMessage: string, archiveError: string | null = null) {
     archivedAt: archiveError ? null : "2026-11-18T00:00:00.000Z",
     error: archiveError,
   }))
+  const createAgent = vi.fn(async (_request: unknown) => ({
+    waitForFinish: async () => ({ status: "idle", lastMessage }),
+  }))
   const paseo = {
     workspaces: {
       create: async () => ({
         archive,
         agents: {
-          create: async () => ({
-            waitForFinish: async () => ({ status: "idle", lastMessage }),
-          }),
+          create: createAgent,
         },
       }),
     },
   } as unknown as PluginHandlerContext["paseo"]
-  return { archive, paseo }
+  return { archive, createAgent, paseo }
 }
 
 describe("plugin security review", () => {
   it("returns explicit approval after archiving the review workspace", async () => {
-    const { archive, paseo } = reviewer(
+    const { archive, createAgent, paseo } = reviewer(
       '{"approved":true,"reason":"No unsafe behavior found."}'
     )
     await expect(reviewPluginCandidate(paseo, candidate)).resolves.toEqual({
@@ -38,6 +39,16 @@ describe("plugin security review", () => {
       reason: "No unsafe behavior found.",
     })
     expect(archive).toHaveBeenCalled()
+    expect(createAgent.mock.calls[0][0]).toMatchObject({
+      config: {
+        options: {
+          sandbox_mode: "read-only",
+          approval_policy: "never",
+          web_search: "disabled",
+        },
+      },
+    })
+    expect((createAgent.mock.calls[0][0] as { config: object }).config).not.toHaveProperty("modeId")
   })
 
   it("denies an invalid verdict and still archives the workspace", async () => {

@@ -47,7 +47,6 @@ export async function reviewPluginCandidate(
       title: "Plugin security reviewer",
       config: {
         provider: options.provider,
-        modeId: "read-only",
         options: {
           sandbox_mode: "read-only",
           approval_policy: "never",
