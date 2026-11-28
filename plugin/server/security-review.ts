@@ -13,7 +13,8 @@ const instructions = [
   "Do not develop or reproduce exploits, probe targets, or attempt to verify findings through an attack.",
   "Read candidate.json for artifact identity, any selected plugin path, and repository context. Each published/ or source/ index.json maps original paths and entry types to flat payload files; resolve paths through the index. Review the published payload before approving an npm install and compare it with repository source when present.",
   "Inspect the manifest, server and client entry points, preparation commands, and dependencies for unsafe access to credentials, files, processes, or network resources.",
-  "Approve only if you can review the relevant source and find no material security concern. Reject if evidence is missing, behavior is unclear, or any material concern remains.",
+  "Reject when evidence shows a concrete material security or privacy impact, or when you cannot verify the identity or security-relevant executable contents of the candidate. Explain the evidence and impact in your reason. Do not approve solely because a source is trusted or behavior is described as a feature.",
+  "Distinguish ordinary quality or resource concerns, local processing, routine API use, and absent optional context from evidence of unsafe access, sensitive persistence or disclosure, crossing a security boundary, hidden execution, or an exploitable availability risk. Approve when the security-relevant executable contents and identity are verifiable and no concrete material security or privacy impact is established.",
   "Return a concise verdict and reason. Do not include any credentials or sensitive data in your response.",
 ].join(" ")
 
