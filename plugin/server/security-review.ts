@@ -32,8 +32,7 @@ export async function reviewPluginCandidate(
   let agent:
     | Awaited<ReturnType<Awaited<ReturnType<typeof paseo.workspaces.create>>["agents"]["create"]>>
     | undefined
-  let needsSettledResult = false
-  let message: string | null = null
+  let completed = false
   let archivedSuccessfully = false
   let verdict = {
     approved: false,
@@ -73,12 +72,9 @@ export async function reviewPluginCandidate(
       },
     })
     const result = await agent.waitForFinish(5 * 60_000)
-    if (result.status === "idle" && !result.error) {
-      message = result.lastMessage
-      needsSettledResult = !message
-    }
+    completed = result.status === "idle" && !result.error
   } catch {
-    // A failed launch, wait, or parse cannot authorize installation.
+    // A failed launch or wait cannot authorize installation.
   } finally {
     if (workspace) {
       try {
@@ -99,17 +95,12 @@ export async function reviewPluginCandidate(
       }
     }
   }
-  if (archivedSuccessfully) {
+  if (archivedSuccessfully && completed && agent) {
     try {
-      if (needsSettledResult && agent) {
-        await agent.timeline.refetch({ direction: "tail", limit: 1 })
-        const settled = await agent.waitForFinish(5 * 60_000)
-        if (settled.status === "idle" && !settled.error) {
-          message = settled.lastMessage
-        }
-      }
-      if (message) {
-        const parsed = verdictSchema.safeParse(JSON.parse(message))
+      await agent.timeline.refetch({ direction: "tail", limit: 1 })
+      const settled = await agent.waitForFinish(5 * 60_000)
+      if (settled.status === "idle" && !settled.error && settled.lastMessage) {
+        const parsed = verdictSchema.safeParse(JSON.parse(settled.lastMessage))
         if (parsed.success) verdict = parsed.data
       }
     } catch {

@@ -41,7 +41,9 @@ function reviewer(
 describe("plugin security review", () => {
   it("returns explicit approval after archiving the review workspace", async () => {
     const { archive, createAgent, paseo } = reviewer(
-      '{"approved":true,"reason":"No unsafe behavior found."}'
+      null,
+      null,
+      { status: "idle", lastMessage: '{"approved":true,"reason":"No unsafe behavior found."}' }
     )
     await expect(reviewPluginCandidate(paseo, candidate)).resolves.toEqual({
       approved: true,
@@ -60,13 +62,19 @@ describe("plugin security review", () => {
     expect((createAgent.mock.calls[0][0] as { config: object }).config).not.toHaveProperty("modeId")
   })
 
-  it("uses the settled daemon verdict after archiving and hydrating", async () => {
-    const { paseo } = reviewer(null, null, {
-      status: "idle", lastMessage: '{"approved":true,"reason":"Reviewed."}',
-    })
-    await expect(reviewPluginCandidate(paseo, candidate)).resolves.toEqual({ approved: true, reason: "Reviewed." })
-
-  })
+  it.each([null, "Reviewing the candidate."])(
+    "uses the settled daemon verdict after initial message %s",
+    async (initial) => {
+      const { paseo } = reviewer(initial, null, {
+        status: "idle",
+        lastMessage: '{"approved":true,"reason":"Reviewed."}',
+      })
+      await expect(reviewPluginCandidate(paseo, candidate)).resolves.toEqual({
+        approved: true,
+        reason: "Reviewed.",
+      })
+    }
+  )
 
   it.each([
     { status: "idle", lastMessage: null },
@@ -86,9 +94,10 @@ describe("plugin security review", () => {
   })
 
   it("denies an invalid verdict and still archives the workspace", async () => {
-    const { archive, paseo } = reviewer(
-      '{"approved":"true","reason":"Looks safe."}'
-    )
+    const { archive, paseo } = reviewer(null, null, {
+      status: "idle",
+      lastMessage: '{"approved":"true","reason":"Looks safe."}',
+    })
     await expect(
       reviewPluginCandidate(paseo, candidate)
     ).resolves.toMatchObject({
