@@ -21,6 +21,17 @@ const instructions = [
   "Approve when the security-relevant executable contents and identity are verifiable and no concrete material security or privacy impact is established. An approved verdict may include concise material advisories. Return a concise verdict and reason without credentials or sensitive data.",
 ].join(" ")
 
+function parseVerdict(message: string | null | undefined) {
+  if (!message) return undefined
+  try {
+    const parsed = verdictSchema.safeParse(JSON.parse(message))
+    return parsed.success ? parsed.data : undefined
+  } catch {
+    // An unreadable verdict cannot authorize installation.
+    return undefined
+  }
+}
+
 export async function reviewPluginCandidate(
   paseo: PluginHandlerContext["paseo"],
   options: { provider: string; repositoryPath: string; refName: string }
@@ -33,11 +44,6 @@ export async function reviewPluginCandidate(
   }
 
   let workspace: Awaited<ReturnType<typeof paseo.workspaces.create>> | undefined
-  let agent:
-    | Awaited<ReturnType<Awaited<ReturnType<typeof paseo.workspaces.create>>["agents"]["create"]>>
-    | undefined
-  let completed = false
-  let archivedSuccessfully = false
   let verdict = {
     approved: false,
     reason: "Security review did not complete with a valid verdict.",
@@ -52,7 +58,7 @@ export async function reviewPluginCandidate(
         baseBranch: options.refName,
       },
     })
-    agent = await workspace.agents.create({
+    const agent = await workspace.agents.create({
       title: "Plugin security reviewer",
       config: {
         provider: options.provider,
@@ -75,8 +81,21 @@ export async function reviewPluginCandidate(
         additionalProperties: false,
       },
     })
+    // Read the verdict while the workspace is still active: archiving it
+    // closes the reviewer, after which the daemon no longer reports it idle.
     const result = await agent.waitForFinish(5 * 60_000)
-    completed = result.status === "idle" && !result.error
+    if (result.status === "idle" && !result.error) {
+      let reviewed = parseVerdict(result.lastMessage)
+      if (!reviewed) {
+        // The daemon can report idle before the final message is available.
+        await agent.timeline.refetch({ direction: "tail", limit: 1 })
+        const settled = await agent.waitForFinish(5 * 60_000)
+        if (settled.status === "idle" && !settled.error) {
+          reviewed = parseVerdict(settled.lastMessage)
+        }
+      }
+      if (reviewed) verdict = reviewed
+    }
   } catch {
     // A failed launch or wait cannot authorize installation.
   } finally {
@@ -88,8 +107,6 @@ export async function reviewPluginCandidate(
             approved: false,
             reason: "The security review workspace could not be archived.",
           }
-        } else {
-          archivedSuccessfully = true
         }
       } catch {
         verdict = {
@@ -97,18 +114,6 @@ export async function reviewPluginCandidate(
           reason: "The security review workspace could not be archived.",
         }
       }
-    }
-  }
-  if (archivedSuccessfully && completed && agent) {
-    try {
-      await agent.timeline.refetch({ direction: "tail", limit: 1 })
-      const settled = await agent.waitForFinish(5 * 60_000)
-      if (settled.status === "idle" && !settled.error && settled.lastMessage) {
-        const parsed = verdictSchema.safeParse(JSON.parse(settled.lastMessage))
-        if (parsed.success) verdict = parsed.data
-      }
-    } catch {
-      // An unreadable verdict cannot authorize installation.
     }
   }
   return verdict

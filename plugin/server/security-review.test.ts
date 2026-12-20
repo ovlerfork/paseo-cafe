@@ -11,22 +11,29 @@ const candidate = {
   refName: "candidate",
 }
 
+type WaitResult = { status: string; lastMessage: string | null; error?: string }
+
+const approval = '{"approved":true,"reason":"No unsafe behavior found."}'
+
 function reviewer(
-  lastMessage: string | null,
-  archiveError: string | null = null,
-  settled: { status: string; lastMessage: string | null; error?: string } = {
-    status: "idle",
-    lastMessage: null,
-  }
+  first: WaitResult,
+  settled: WaitResult = { status: "idle", lastMessage: null },
+  archiveError: string | null = null
 ) {
-  const archive = vi.fn(async () => ({
-    archivedAt: archiveError ? null : "2026-11-18T00:00:00.000Z",
-    error: archiveError,
-  }))
+  // Archiving the workspace closes the reviewer, as the daemon does.
+  let closed = false
+  const archive = vi.fn(async () => {
+    closed = !archiveError
+    return {
+      archivedAt: archiveError ? null : "2026-11-18T00:00:00.000Z",
+      error: archiveError,
+    }
+  })
   const refetch = vi.fn(async () => ({ entries: [] }))
-  const waitForFinish = vi.fn()
-    .mockResolvedValueOnce({ status: "idle", lastMessage })
-    .mockResolvedValue(settled)
+  const waitForFinish = vi.fn(async (): Promise<WaitResult> => {
+    if (closed) return { status: "closed", lastMessage: null }
+    return waitForFinish.mock.calls.length === 1 ? first : settled
+  })
   const createAgent = vi.fn(async (_request: unknown) => ({ waitForFinish, timeline: { refetch } }))
   const paseo = {
     workspaces: {
@@ -41,19 +48,31 @@ function reviewer(
   return { archive, createAgent, paseo, refetch, waitForFinish }
 }
 
+function expectReadBeforeArchive({
+  archive,
+  refetch,
+  waitForFinish,
+}: Pick<ReturnType<typeof reviewer>, "archive" | "refetch" | "waitForFinish">) {
+  const archivedAt = archive.mock.invocationCallOrder[0]
+  expect(archivedAt).toBeDefined()
+  for (const order of [
+    ...waitForFinish.mock.invocationCallOrder,
+    ...refetch.mock.invocationCallOrder,
+  ]) {
+    expect(order).toBeLessThan(archivedAt)
+  }
+}
+
 describe("plugin security review", () => {
-  it("returns explicit approval after archiving the review workspace", async () => {
-    const { archive, createAgent, paseo } = reviewer(
-      null,
-      null,
-      { status: "idle", lastMessage: '{"approved":true,"reason":"No unsafe behavior found."}' }
-    )
-    await expect(reviewPluginCandidate(paseo, candidate)).resolves.toEqual({
+  it("returns the reviewer's approval and then archives the review workspace", async () => {
+    const review = reviewer({ status: "idle", lastMessage: approval })
+    await expect(reviewPluginCandidate(review.paseo, candidate)).resolves.toEqual({
       approved: true,
       reason: "No unsafe behavior found.",
     })
-    expect(archive).toHaveBeenCalled()
-    expect(createAgent.mock.calls[0][0]).toMatchObject({
+    expectReadBeforeArchive(review)
+    expect(review.refetch).not.toHaveBeenCalled()
+    expect(review.createAgent.mock.calls[0][0]).toMatchObject({
       config: {
         options: {
           sandbox_mode: "read-only",
@@ -62,63 +81,77 @@ describe("plugin security review", () => {
         },
       },
     })
-    expect((createAgent.mock.calls[0][0] as { config: object }).config).not.toHaveProperty("modeId")
+    expect((review.createAgent.mock.calls[0][0] as { config: object }).config).not.toHaveProperty("modeId")
+  })
+
+  it("returns the reviewer's rejection", async () => {
+    const review = reviewer({
+      status: "idle",
+      lastMessage: '{"approved":false,"reason":"Sends tokens to a remote host."}',
+    })
+    await expect(reviewPluginCandidate(review.paseo, candidate)).resolves.toEqual({
+      approved: false,
+      reason: "Sends tokens to a remote host.",
+    })
+    expectReadBeforeArchive(review)
   })
 
   it.each([null, "Reviewing the candidate."])(
-    "uses the settled daemon verdict after initial message %s",
+    "uses the settled verdict before archiving after initial message %s",
     async (initial) => {
-      const { paseo } = reviewer(initial, null, {
-        status: "idle",
-        lastMessage: '{"approved":true,"reason":"Reviewed."}',
-      })
-      await expect(reviewPluginCandidate(paseo, candidate)).resolves.toEqual({
+      const review = reviewer(
+        { status: "idle", lastMessage: initial },
+        { status: "idle", lastMessage: '{"approved":true,"reason":"Reviewed."}' }
+      )
+      await expect(reviewPluginCandidate(review.paseo, candidate)).resolves.toEqual({
         approved: true,
         reason: "Reviewed.",
       })
+      expect(review.refetch).toHaveBeenCalledWith({ direction: "tail", limit: 1 })
+      expect(review.waitForFinish).toHaveBeenCalledTimes(2)
+      expectReadBeforeArchive(review)
     }
   )
+
+  it("denies a reviewer that is not idle and still archives the workspace", async () => {
+    const review = reviewer({ status: "running", lastMessage: approval })
+    await expect(reviewPluginCandidate(review.paseo, candidate)).resolves.toMatchObject({
+      approved: false,
+    })
+    expect(review.archive).toHaveBeenCalled()
+  })
 
   it.each([
     { status: "idle", lastMessage: null },
     { status: "idle", lastMessage: '{"approved":true,"reason":"Reviewed."}', error: "failed" },
     { status: "running", lastMessage: '{"approved":true,"reason":"Reviewed."}' },
   ])("denies an incomplete settled result", async (settled) => {
-    const { paseo } = reviewer(null, null, settled)
-    await expect(reviewPluginCandidate(paseo, candidate)).resolves.toMatchObject({ approved: false })
-  })
-
-  it("does not hydrate when archival fails", async () => {
-    const { paseo } = reviewer(null, "Archive failed", {
-      status: "idle",
-      lastMessage: '{"approved":true,"reason":"Reviewed."}',
-    })
+    const { paseo } = reviewer({ status: "idle", lastMessage: null }, settled)
     await expect(reviewPluginCandidate(paseo, candidate)).resolves.toMatchObject({ approved: false })
   })
 
   it("denies an invalid verdict and still archives the workspace", async () => {
-    const { archive, paseo } = reviewer(null, null, {
-      status: "idle",
-      lastMessage: '{"approved":"true","reason":"Looks safe."}',
-    })
-    await expect(
-      reviewPluginCandidate(paseo, candidate)
-    ).resolves.toMatchObject({
+    const review = reviewer(
+      { status: "idle", lastMessage: null },
+      { status: "idle", lastMessage: '{"approved":"true","reason":"Looks safe."}' }
+    )
+    await expect(reviewPluginCandidate(review.paseo, candidate)).resolves.toMatchObject({
       approved: false,
     })
-    expect(archive).toHaveBeenCalled()
+    expectReadBeforeArchive(review)
   })
 
   it("denies an approval when the workspace cannot be archived", async () => {
-    const { paseo } = reviewer(
-      '{"approved":true,"reason":"No unsafe behavior found."}',
+    const review = reviewer(
+      { status: "idle", lastMessage: approval },
+      undefined,
       "Archive failed"
     )
-    await expect(
-      reviewPluginCandidate(paseo, candidate)
-    ).resolves.toMatchObject({
+    await expect(reviewPluginCandidate(review.paseo, candidate)).resolves.toEqual({
       approved: false,
+      reason: "The security review workspace could not be archived.",
     })
+    expectReadBeforeArchive(review)
   })
 })
 
