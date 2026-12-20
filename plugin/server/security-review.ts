@@ -1,4 +1,6 @@
-import { realpath } from "node:fs/promises"
+import { realpath, rmdir } from "node:fs/promises"
+import { homedir } from "node:os"
+import { dirname, join, resolve } from "node:path"
 import type { PluginHandlerContext } from "@getpaseo/plugin/server"
 import { z } from "zod"
 
@@ -32,6 +34,25 @@ function parseVerdict(message: string | null | undefined) {
   } catch {
     // An unreadable verdict cannot authorize installation.
     return undefined
+  }
+}
+
+// Paseo places a worktree at <worktrees root>/<hash>/<name> and archiving it
+// removes only <name>. Every review branches off its own throwaway repository,
+// so each one leaves its own empty <hash> directory. Remove that directory when
+// it sits directly under the worktrees root and is empty (rmdir never removes
+// a directory that has content). A failure never changes the review outcome.
+async function removeEmptyWorktreeParent(directory: string | null) {
+  try {
+    if (!directory) return
+    const worktreesRoot = resolve(
+      join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "worktrees")
+    )
+    const parent = dirname(resolve(directory))
+    if (dirname(parent) !== worktreesRoot) return
+    await rmdir(parent)
+  } catch {
+    // A directory that cannot be removed is left for the next cleanup.
   }
 }
 
@@ -110,6 +131,8 @@ export async function reviewPluginCandidate(
             approved: false,
             reason: "The security review workspace could not be archived.",
           }
+        } else {
+          await removeEmptyWorktreeParent(workspace.directory)
         }
       } catch {
         verdict = {

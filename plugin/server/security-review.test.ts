@@ -1,8 +1,8 @@
-import { mkdtemp, mkdir, rm, symlink } from "node:fs/promises"
+import { access, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { PluginHandlerContext } from "@getpaseo/plugin/server"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { removeReviewProjects, reviewPluginCandidate } from "./security-review"
 
 const candidate = {
@@ -18,7 +18,8 @@ const approval = '{"approved":true,"reason":"No unsafe behavior found."}'
 function reviewer(
   first: WaitResult,
   settled: WaitResult = { status: "idle", lastMessage: null },
-  archiveError: string | null = null
+  archiveError: string | null = null,
+  directory: string | null = null
 ) {
   // Archiving the workspace closes the reviewer, as the daemon does.
   let closed = false
@@ -38,6 +39,7 @@ function reviewer(
   const paseo = {
     workspaces: {
       create: async () => ({
+        directory,
         archive,
         agents: {
           create: createAgent,
@@ -185,6 +187,88 @@ describe("plugin security review", () => {
       reason: "The security review workspace could not be archived.",
     })
     expectReadBeforeArchive(review)
+  })
+})
+
+describe("review worktree parent removal", () => {
+  let home: string
+  const exists = (path: string) =>
+    access(path).then(
+      () => true,
+      () => false
+    )
+
+  async function review(
+    directory: (worktrees: string) => string | null,
+    options: { archiveError?: string } = {}
+  ) {
+    home = await mkdtemp(join(tmpdir(), "paseo-review-home-"))
+    vi.stubEnv("PASEO_HOME", home)
+    const worktrees = join(home, "worktrees")
+    await mkdir(join(worktrees, "abcd1234"), { recursive: true })
+    const run = reviewer(
+      { status: "idle", lastMessage: approval },
+      undefined,
+      options.archiveError ?? null,
+      directory(worktrees)
+    )
+    const verdict = await reviewPluginCandidate(run.paseo, candidate)
+    return { verdict, worktrees }
+  }
+
+  afterEach(async () => {
+    vi.unstubAllEnvs()
+    await rm(home, { recursive: true, force: true })
+  })
+
+  it("removes the empty parent directory once the workspace is archived", async () => {
+    const { verdict, worktrees } = await review((w) => join(w, "abcd1234", "review"))
+    expect(verdict.approved).toBe(true)
+    expect(await exists(join(worktrees, "abcd1234"))).toBe(false)
+    expect(await exists(worktrees)).toBe(true)
+  })
+
+  it("keeps a parent directory that still has content", async () => {
+    home = await mkdtemp(join(tmpdir(), "paseo-review-home-"))
+    vi.stubEnv("PASEO_HOME", home)
+    const parent = join(home, "worktrees", "abcd1234")
+    await mkdir(parent, { recursive: true })
+    await writeFile(join(parent, "other-worktree"), "")
+    const run = reviewer({ status: "idle", lastMessage: approval }, undefined, null, join(parent, "review"))
+    await expect(reviewPluginCandidate(run.paseo, candidate)).resolves.toMatchObject({ approved: true })
+    expect(await exists(join(parent, "other-worktree"))).toBe(true)
+  })
+
+  it("keeps a directory nested deeper than the worktrees root's children", async () => {
+    const { verdict, worktrees } = await review((w) => join(w, "abcd1234", "nested", "review"))
+    expect(verdict.approved).toBe(true)
+    expect(await exists(join(worktrees, "abcd1234"))).toBe(true)
+  })
+
+  it("keeps the worktrees root itself when the workspace sits directly in it", async () => {
+    const { verdict, worktrees } = await review((w) => join(w, "review"))
+    expect(verdict.approved).toBe(true)
+    expect(await exists(worktrees)).toBe(true)
+  })
+
+  it("keeps a parent directory outside the worktrees root", async () => {
+    const { verdict, worktrees } = await review(() => join(tmpdir(), "paseo-review-elsewhere", "review"))
+    expect(verdict.approved).toBe(true)
+    expect(await exists(join(worktrees, "abcd1234"))).toBe(true)
+  })
+
+  it("leaves everything alone when the workspace has no directory", async () => {
+    const { verdict, worktrees } = await review(() => null)
+    expect(verdict.approved).toBe(true)
+    expect(await exists(join(worktrees, "abcd1234"))).toBe(true)
+  })
+
+  it("keeps the parent directory when the workspace could not be archived", async () => {
+    const { verdict, worktrees } = await review((w) => join(w, "abcd1234", "review"), {
+      archiveError: "Archive failed",
+    })
+    expect(verdict.approved).toBe(false)
+    expect(await exists(join(worktrees, "abcd1234"))).toBe(true)
   })
 })
 
