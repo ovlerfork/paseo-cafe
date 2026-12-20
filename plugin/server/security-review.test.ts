@@ -113,6 +113,39 @@ describe("plugin security review", () => {
     }
   )
 
+  it("accepts a verdict after the separator the daemon adds between merged segments", async () => {
+    const review = reviewer({ status: "idle", lastMessage: `\n\n---\n\n${approval}` })
+    await expect(reviewPluginCandidate(review.paseo, candidate)).resolves.toEqual({
+      approved: true,
+      reason: "No unsafe behavior found.",
+    })
+    expectReadBeforeArchive(review)
+  })
+
+  it("accepts a rejection after the merged-segment separator", async () => {
+    const review = reviewer({
+      status: "idle",
+      lastMessage:
+        'Checking the manifest.\n\n---\n\n{"approved":false,"reason":"Runs a setup script unattended."}',
+    })
+    await expect(reviewPluginCandidate(review.paseo, candidate)).resolves.toEqual({
+      approved: false,
+      reason: "Runs a setup script unattended.",
+    })
+  })
+
+  it("denies a merged message whose last part is not a valid verdict", async () => {
+    const review = reviewer({
+      status: "idle",
+      lastMessage: `${approval}\n\n---\n\nDone reviewing.`,
+    })
+    await expect(reviewPluginCandidate(review.paseo, candidate)).resolves.toMatchObject({
+      approved: false,
+      reason: "Security review did not complete with a valid verdict.",
+    })
+    expectReadBeforeArchive(review)
+  })
+
   it("denies a reviewer that is not idle and still archives the workspace", async () => {
     const review = reviewer({ status: "running", lastMessage: approval })
     await expect(reviewPluginCandidate(review.paseo, candidate)).resolves.toMatchObject({

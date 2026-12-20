@@ -21,10 +21,13 @@ const instructions = [
   "Approve when the security-relevant executable contents and identity are verifiable and no concrete material security or privacy impact is established. An approved verdict may include concise material advisories. Return a concise verdict and reason without credentials or sensitive data.",
 ].join(" ")
 
+// The daemon joins a reviewer's assistant segments with a "---" separator line,
+// so the verdict is the last part of the final message.
 function parseVerdict(message: string | null | undefined) {
   if (!message) return undefined
+  const verdict = message.split(/(?:^|\n)---(?:\n|$)/).pop() ?? ""
   try {
-    const parsed = verdictSchema.safeParse(JSON.parse(message))
+    const parsed = verdictSchema.safeParse(JSON.parse(verdict))
     return parsed.success ? parsed.data : undefined
   } catch {
     // An unreadable verdict cannot authorize installation.
