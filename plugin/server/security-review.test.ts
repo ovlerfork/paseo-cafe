@@ -1,6 +1,9 @@
+import { mkdtemp, mkdir, rm, symlink } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { PluginHandlerContext } from "@getpaseo/plugin/server"
 import { describe, expect, it, vi } from "vitest"
-import { reviewPluginCandidate } from "./security-review"
+import { removeReviewProjects, reviewPluginCandidate } from "./security-review"
 
 const candidate = {
   provider: "codex/test-model",
@@ -116,5 +119,52 @@ describe("plugin security review", () => {
     ).resolves.toMatchObject({
       approved: false,
     })
+  })
+})
+
+describe("review project removal", () => {
+  const listing = (projects: Array<{ projectId: string; projectRootPath: string }>) =>
+    ({ projects: { list: vi.fn(async () => ({ projects })) } }) as unknown as PluginHandlerContext["paseo"]
+
+  it("removes only the project rooted at the review repository", async () => {
+    const removeProject = vi.fn(async () => ({}))
+    const paseo = listing([
+      { projectId: "mine", projectRootPath: "/tmp/paseo-plugin-review-a/review" },
+      { projectId: "other-root", projectRootPath: "/tmp/paseo-plugin-review-b/review" },
+      { projectId: "same-name", projectRootPath: "/home/user/review" },
+    ])
+    await removeReviewProjects(paseo, { removeProject }, "/tmp/paseo-plugin-review-a/review")
+    expect(removeProject).toHaveBeenCalledTimes(1)
+    expect(removeProject).toHaveBeenCalledWith("mine")
+  })
+
+  it("matches a project registered under the resolved path", async () => {
+    const root = await mkdtemp(join(tmpdir(), "paseo-review-links-"))
+    try {
+      await mkdir(join(root, "real"))
+      await symlink(join(root, "real"), join(root, "link"))
+      const removeProject = vi.fn(async () => ({}))
+      const paseo = listing([{ projectId: "resolved", projectRootPath: join(root, "real") }])
+      await removeReviewProjects(paseo, { removeProject }, join(root, "link"))
+      expect(removeProject).toHaveBeenCalledWith("resolved")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it("swallows list and removal failures", async () => {
+    const paseo = listing([{ projectId: "mine", projectRootPath: "/tmp/r/review" }])
+    const removeProject = vi.fn(async () => {
+      throw new Error("daemon refused")
+    })
+    await expect(
+      removeReviewProjects(paseo, { removeProject }, "/tmp/r/review")
+    ).resolves.toBeUndefined()
+    const broken = {
+      projects: { list: vi.fn(async () => { throw new Error("offline") }) },
+    } as unknown as PluginHandlerContext["paseo"]
+    await expect(
+      removeReviewProjects(broken, { removeProject }, "/tmp/r/review")
+    ).resolves.toBeUndefined()
   })
 })

@@ -40,7 +40,7 @@ import {
   sameArtifact,
 } from "../shared/directory"
 import { stagePluginCandidate } from "./candidate-staging"
-import { reviewPluginCandidate } from "./security-review"
+import { removeReviewProjects, reviewPluginCandidate } from "./security-review"
 import { isVersionAtLeast } from "./semver"
 
 const execFileAsync = promisify(execFile)
@@ -590,6 +590,7 @@ export function openDirectoryReviewSession(
                 `Security review blocked this plugin: ${verdict.reason}`
               )
           } finally {
+            await removeReviewProjects(paseo, client, staged.repositoryPath)
             await staged.cleanup()
           }
           if ((await readProvider()) !== provider) {

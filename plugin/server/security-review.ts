@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises"
 import type { PluginHandlerContext } from "@getpaseo/plugin/server"
 import { z } from "zod"
 
@@ -111,4 +112,30 @@ export async function reviewPluginCandidate(
     }
   }
   return verdict
+}
+
+const realPathOrSelf = (path: string) => realpath(path).catch(() => path)
+
+// The review workspace is branched off a throwaway repository, which the
+// daemon registers as a project. Archiving the workspace leaves that project
+// behind, so remove it once the verdict is in. Only a project rooted at the
+// review's own temporary repository is touched, and a failure here never
+// changes the verdict.
+export async function removeReviewProjects(
+  paseo: PluginHandlerContext["paseo"],
+  client: { removeProject(projectId: string): Promise<unknown> },
+  repositoryPath: string
+): Promise<void> {
+  try {
+    const roots = new Set([repositoryPath, await realPathOrSelf(repositoryPath)])
+    const { projects } = await paseo.projects.list()
+    for (const project of projects) {
+      const root = project.projectRootPath
+      if (roots.has(root) || roots.has(await realPathOrSelf(root))) {
+        await client.removeProject(project.projectId)
+      }
+    }
+  } catch {
+    // A project that cannot be removed does not change the review outcome.
+  }
 }
